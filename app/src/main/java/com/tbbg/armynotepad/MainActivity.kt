@@ -318,4 +318,262 @@ button { padding: 12px 20px; font-size: 16px; }
         wv.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
         val p = lp(MATCH, 0, 1f)
         p.topMargin = dp(8)
-        col.ad
+        col.addView(wv, p)
+        webView = wv
+        previewing = true
+        setContentView(col)
+    }
+
+    private fun closePreview() {
+        webView?.destroy()
+        webView = null
+        previewing = false
+        setContentView(root)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (previewing) closePreview() else super.onBackPressed()
+    }
+
+    // ---------- редактор ----------
+
+    private fun editor(key: String, idx: Int) {
+        val items = proj().list(key)
+        val isNew = idx < 0
+        val item = if (isNew) Item("", if (key == "html") template else "") else items[idx]
+        val k = keys.indexOf(key)
+        val dialogTitles = listOf("Заметка", "Сниппет кода", "Задача / баг", "Данные проекта", "HTML-файл")
+        val titleHints = listOf(
+            "Заголовок",
+            "Название (напр. Кнопка с анимацией)",
+            "Что сделать / описание бага",
+            "Название (напр. Package)",
+            "Имя файла (напр. test)"
+        )
+        val bodyHints = listOf("Текст заметки", "Код", "", "Значение", "HTML-код")
+
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16), dp(8), dp(16), 0)
+
+        val et = EditText(this)
+        et.setText(item.t)
+        et.hint = titleHints[k]
+        if (key == "tasks") {
+            et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        } else {
+            et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        col.addView(et, lp(MATCH, WRAP))
+
+        val eb = EditText(this)
+        eb.setText(item.b)
+        eb.hint = bodyHints[k]
+        eb.typeface = Typeface.MONOSPACE
+        eb.textSize = 14f
+        eb.minLines = 8
+        eb.gravity = Gravity.TOP or Gravity.START
+        if (key == "notes") {
+            eb.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        } else {
+            eb.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        if (key == "tasks") eb.visibility = View.GONE
+        col.addView(eb, lp(MATCH, WRAP))
+
+        val sv = ScrollView(this)
+        sv.addView(col)
+
+        val commit: (String?) -> Unit = { bug ->
+            val t = et.text.toString().trim()
+            val body = eb.text.toString()
+            if (t.isNotEmpty() || body.isNotEmpty()) {
+                item.t = if (t.isEmpty()) "Без названия" else t
+                item.b = if (key == "tasks") (bug ?: item.b) else body
+                if (isNew) items.add(item)
+                save()
+                render()
+            }
+        }
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(dialogTitles[k])
+            .setView(sv)
+        if (key == "tasks" && isNew) {
+            dlg.setPositiveButton("ЗАДАЧА") { _, _ -> commit("") }
+            dlg.setNeutralButton("БАГ") { _, _ -> commit("bug") }
+        } else {
+            dlg.setPositiveButton("СОХРАНИТЬ") { _, _ -> commit(null) }
+        }
+        dlg.setNegativeButton("ОТМЕНА", null)
+        val d = dlg.create()
+        d.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        d.show()
+    }
+
+    // ---------- интерфейс ----------
+
+    private fun card(key: String, i: Int, item: Item): View {
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        c.background = box(panel, edge)
+        c.setPadding(dp(10), dp(10), dp(10), dp(10))
+
+        val done = key == "tasks" && item.f
+        val tv = TextView(this)
+        var head = item.t
+        if (key == "tasks") {
+            head = (if (item.f) "☑ " else "☐ ") +
+                (if (item.b == "bug") "[БАГ] " else "") + item.t
+        }
+        tv.text = head
+        tv.setTextColor(if (done) dim else gold)
+        tv.textSize = 15f
+        tv.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        if (done) tv.paintFlags = tv.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+        c.addView(tv, lp(MATCH, WRAP))
+
+        if (key != "tasks" && item.b.isNotEmpty()) {
+            val bv = TextView(this)
+            bv.text = item.b
+            bv.setTextColor(fg)
+            bv.textSize = 13f
+            bv.typeface = Typeface.MONOSPACE
+            bv.maxLines = 4
+            bv.ellipsize = TextUtils.TruncateAt.END
+            bv.setPadding(0, dp(6), 0, 0)
+            c.addView(bv, lp(MATCH, WRAP))
+        }
+
+        val acts = ArrayList<Button>()
+        if (key == "html") {
+            acts.add(mkBtn("▶ ЗАПУСК", olive) { runHtml(item.b) })
+        }
+        if (key == "tasks") {
+            acts.add(mkBtn(if (item.f) "ВЕРНУТЬ" else "✓ ГОТОВО", edge) {
+                item.f = !item.f
+                save()
+                render()
+            })
+        } else {
+            acts.add(mkBtn("КОПИР.", edge) { copy(item.b) })
+        }
+        if (key == "html") {
+            acts.add(mkBtn("В ФАЙЛ", edge) { saveHtml(item.t, item.b) })
+        }
+        acts.add(mkBtn("ПРАВИТЬ", edge) { editor(key, i) })
+        acts.add(mkBtn("УДАЛИТЬ", red) {
+            confirm("Удалить «${item.t}»?") {
+                proj().list(key).removeAt(i)
+                save()
+                render()
+            }
+        })
+
+        var n = 0
+        while (n < acts.size) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.setPadding(0, dp(8), 0, 0)
+            for (j in n until minOf(n + 3, acts.size)) {
+                val p = lp(0, WRAP, 1f)
+                p.rightMargin = dp(4)
+                row.addView(acts[j], p)
+            }
+            c.addView(row, lp(MATCH, WRAP))
+            n += 3
+        }
+        return c
+    }
+
+    private fun render() {
+        projBtn.text = "▼  " + proj().name
+        tabsRow.removeAllViews()
+        for (n in keys.indices) {
+            val sel = n == tab
+            val b = mkBtn(tabNames[n], if (sel) gold else edge, 13f) {
+                tab = n
+                render()
+            }
+            if (sel) b.setTextColor(bg)
+            val p = lp(WRAP, WRAP)
+            p.rightMargin = dp(6)
+            tabsRow.addView(b, p)
+        }
+        addBtn.text = addLabels[tab]
+
+        content.removeAllViews()
+        val items = proj().list(keys[tab])
+        if (items.isEmpty()) {
+            val e = TextView(this)
+            e.text = "Пусто. Нажми кнопку внизу."
+            e.setTextColor(dim)
+            e.textSize = 14f
+            e.typeface = Typeface.MONOSPACE
+            e.gravity = Gravity.CENTER
+            e.setPadding(0, dp(40), 0, 0)
+            content.addView(e, lp(MATCH, WRAP))
+        }
+        for (i in items.indices) {
+            val p = lp(MATCH, WRAP)
+            p.bottomMargin = dp(8)
+            content.addView(card(keys[tab], i, items[i]), p)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        prefs = getSharedPreferences("dev", MODE_PRIVATE)
+        load()
+
+        root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(bg)
+        root.setPadding(dp(12), dp(8), dp(12), dp(12))
+
+        val title = TextView(this)
+        title.text = "★ DEV-БЛОКНОТ ★"
+        title.setTextColor(gold)
+        title.textSize = 18f
+        title.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        title.gravity = Gravity.CENTER
+        title.letterSpacing = 0.15f
+        title.setPadding(0, dp(4), 0, dp(8))
+        root.addView(title, lp(MATCH, WRAP))
+
+        projBtn = mkBtn("", edge, 15f) { projectsDialog() }
+        root.addView(projBtn, lp(MATCH, WRAP))
+
+        val hs = HorizontalScrollView(this)
+        hs.isHorizontalScrollBarEnabled = false
+        tabsRow = LinearLayout(this)
+        tabsRow.orientation = LinearLayout.HORIZONTAL
+        hs.addView(tabsRow)
+        val hp = lp(MATCH, WRAP)
+        hp.topMargin = dp(8)
+        root.addView(hs, hp)
+
+        val sv = ScrollView(this)
+        content = LinearLayout(this)
+        content.orientation = LinearLayout.VERTICAL
+        sv.addView(content)
+        val sp = lp(MATCH, 0, 1f)
+        sp.topMargin = dp(8)
+        root.addView(sv, sp)
+
+        addBtn = mkBtn("", gold, 15f) { editor(keys[tab], -1) }
+        addBtn.setTextColor(bg)
+        val ap = lp(MATCH, WRAP)
+        ap.topMargin = dp(8)
+        root.addView(addBtn, ap)
+
+        setContentView(root)
+        render()
+    }
+}
