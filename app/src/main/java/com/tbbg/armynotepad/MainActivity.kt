@@ -1,10 +1,11 @@
 package com.tbbg.armynotepad
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
+import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Canvas
 import android.graphics.Color
@@ -17,12 +18,15 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.text.Editable
 import android.text.Html
@@ -31,7 +35,9 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.Window
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -49,11 +55,22 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class Item(var t: String, var b: String, var f: Boolean = false)
+class Item(var t: String, var b: String, var f: Boolean = false, var a: Boolean = false)
 
 class Project(var name: String) {
     private val s = HashMap<String, MutableList<Item>>()
     fun list(k: String): MutableList<Item> = s.getOrPut(k) { mutableListOf() }
+}
+
+class DBtn(val label: String, val kind: Int, val onClick: () -> Unit)
+
+class MaxHeightScrollView(ctx: Context, private val maxPx: Int) : ScrollView(ctx) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(
+            widthMeasureSpec,
+            View.MeasureSpec.makeMeasureSpec(maxPx, View.MeasureSpec.AT_MOST)
+        )
+    }
 }
 
 // ---------- рисованные детали интерфейса ----------
@@ -352,6 +369,17 @@ chore: служебное
 
     private val projects = ArrayList<Project>()
     private val sel = IntArray(5)
+    private val undoStack = ArrayList<String>()
+    private val redoStack = ArrayList<String>()
+    private val hideViews = ArrayList<View>()
+    private val writeOnlyViews = ArrayList<View>()
+    private val handler = Handler(Looper.getMainLooper())
+    private val commitRun = Runnable { commitTyping() }
+    private var lastSnap = "[]"
+    private var pending = false
+    private var suppress = false
+    private var writing = false
+    private var searching = false
     private var cur = 0
     private var tab = 0
     private var mode = 0
@@ -364,6 +392,10 @@ chore: служебное
 
     private lateinit var prefs: SharedPreferences
     private lateinit var root: LinearLayout
+    private lateinit var titleTv: TextView
+    private lateinit var undoBtn: Button
+    private lateinit var redoBtn: Button
+    private lateinit var doneBtn: Button
     private lateinit var projTv: TextView
     private lateinit var saveTv: TextView
     private lateinit var itemsTv: TextView
@@ -373,7 +405,7 @@ chore: служебное
     private lateinit var encBtn: Button
     private lateinit var headTv: TextView
     private lateinit var infoTv: TextView
-    private lateinit var screenSv: ScrollView
+    private lateinit var screenEt: EditText
     private lateinit var screenTv: TextView
     private lateinit var modeRow: LinearLayout
     private val modeBtns = ArrayList<TextView>()
@@ -464,9 +496,140 @@ chore: служебное
         return b
     }
 
-    // ---------- хранение ----------
+    // ---------- окна в армейском стиле ----------
 
-    private fun save() {
+    private fun openDialog(title: String, body: View, btns: List<DBtn>, keyboard: Boolean = false): Dialog {
+        val d = Dialog(this)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.background = PanelDrawable(
+            den, Color.parseColor("#3A4430"), Color.parseColor("#1E2515"), Color.parseColor("#0C0F08"), true
+        )
+        box.setPadding(dp(20), dp(18), dp(20), dp(16))
+        val t = TextView(this)
+        t.text = title
+        t.setTextColor(amber)
+        t.textSize = 20f
+        t.typeface = mono(true)
+        box.addView(t, lp(MATCH, WRAP))
+        box.addView(body, gap(lp(MATCH, WRAP), 10))
+        if (btns.isNotEmpty()) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            for (n in btns.indices) {
+                val db = btns[n]
+                val b = mkBtn(db.label, db.kind, 13f) {
+                    d.dismiss()
+                    db.onClick()
+                }
+                val bp = lp(0, dp(44), 1f)
+                if (n < btns.size - 1) bp.rightMargin = dp(6)
+                row.addView(b, bp)
+            }
+            box.addView(row, gap(lp(MATCH, WRAP), 14))
+        }
+        d.setContentView(box)
+        val w = d.window
+        if (w != null) {
+            w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            w.setSoftInputMode(
+                if (keyboard) {
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                } else {
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                }
+            )
+        }
+        d.show()
+        d.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            WindowManager.LayoutParams.WRAP_CONTENT
+        )
+        return d
+    }
+
+    private fun listDialog(title: String, names: List<String>, kinds: List<Int>, onPick: (Int) -> Unit) {
+        val holder = arrayOfNulls<Dialog>(1)
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        for (n in names.indices) {
+            val b = mkBtn(names[n], kinds[n], 14f) {
+                holder[0]?.dismiss()
+                onPick(n)
+            }
+            b.maxLines = 1
+            b.ellipsize = TextUtils.TruncateAt.END
+            col.addView(b, gap(lp(MATCH, dp(46)), if (n == 0) 0 else 6))
+        }
+        val sv = MaxHeightScrollView(this, (resources.displayMetrics.heightPixels * 0.5f).toInt())
+        sv.addView(col)
+        holder[0] = openDialog(title, sv, listOf(DBtn("ОТМЕНА", 0) {}))
+    }
+
+    private fun msgDialog(title: String, msg: String) {
+        val tv = TextView(this)
+        tv.text = msg
+        tv.setTextColor(fg)
+        tv.textSize = 14f
+        tv.typeface = mono(false)
+        val sv = MaxHeightScrollView(this, (resources.displayMetrics.heightPixels * 0.55f).toInt())
+        sv.addView(tv)
+        openDialog(title, sv, listOf(DBtn("OK", 1) {}))
+    }
+
+    private fun confirm(msg: String, onYes: () -> Unit) {
+    val tv = TextView(this)
+        tv.text = msg
+        tv.setTextColor(fg)
+        tv.textSize = 15f
+        tv.typeface = mono(false)
+        openDialog("ПОДТВЕРДИТЬ", tv, listOf(DBtn("НЕТ", 0) {}, DBtn("ДА", 2) { onYes() }))
+    }
+
+    private fun mkInput(hint: String, initial: String, multi: Boolean): EditText {
+        val e = EditText(this)
+        e.setText(initial)
+        e.hint = hint
+        e.setHintTextColor(dim)
+        e.setTextColor(fg)
+        e.typeface = mono(false)
+        e.textSize = 14f
+        e.background = PanelDrawable(
+            den, Color.parseColor("#151A10"), Color.parseColor("#0E120A"), Color.parseColor("#060804"), false
+        )
+        e.setPadding(dp(12), dp(10), dp(12), dp(10))
+        if (multi) {
+            e.minLines = 6
+            e.gravity = Gravity.TOP or Gravity.START
+            e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        } else {
+            e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        return e
+    }
+
+    private fun nameDialog(title: String, initial: String, onOk: (String) -> Unit) {
+        val e = mkInput("", initial, false)
+        e.isSingleLine = true
+        openDialog(
+            title, e,
+            listOf(
+                DBtn("ОТМЕНА", 0) {},
+                DBtn("ОК", 1) {
+                    val s = e.text.toString().trim()
+                    if (s.isNotEmpty()) onOk(s)
+                }
+            ),
+            true
+        )
+    }
+
+    // ---------- хранение и история ----------
+
+    private fun snap(): String {
         val arr = JSONArray()
         for (p in projects) {
             val o = JSONObject()
@@ -479,6 +642,7 @@ chore: служебное
                     io.put("t", i.t)
                     io.put("b", i.b)
                     io.put("f", i.f)
+                    io.put("a", i.a)
                     ia.put(io)
                 }
                 so.put(k, ia)
@@ -486,13 +650,90 @@ chore: служебное
             o.put("s", so)
             arr.put(o)
         }
+        return arr.toString()
+    }
+
+    private fun parseProjects(arr: JSONArray) {
+        for (n in 0 until arr.length()) {
+            val o = arr.getJSONObject(n)
+            val p = Project(o.getString("name"))
+            val so = o.optJSONObject("s")
+            if (so != null) {
+                for (k in keys) {
+                    val ia = so.optJSONArray(k) ?: continue
+                    for (m in 0 until ia.length()) {
+                        val io = ia.getJSONObject(m)
+                        p.list(k).add(
+                            Item(
+                                io.optString("t"),
+                                io.optString("b"),
+                                io.optBoolean("f"),
+                                io.optBoolean("a")
+                            )
+                        )
+                    }
+                }
+            }
+            projects.add(p)
+        }
+    }
+
+    private fun persist(label: String) {
         val r = JSONObject()
         r.put("cur", cur)
-        r.put("projects", arr)
+        r.put("projects", JSONArray(lastSnap))
         val out = r.toString()
         dbSize = out.length
         prefs.edit().putString("db", out).apply()
-        saveTv.text = "● SAVED " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        saveTv.text = "● " + label + " " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+    }
+
+    private fun save() {
+        val now = snap()
+        if (now != lastSnap) {
+            undoStack.add(lastSnap)
+            if (undoStack.size > 60) undoStack.removeAt(0)
+            redoStack.clear()
+            lastSnap = now
+        }
+        persist("SAVED")
+    }
+
+    private fun applySnap() {
+        projects.clear()
+        try {
+            parseProjects(JSONArray(lastSnap))
+        } catch (e: Exception) {
+            projects.clear()
+        }
+        if (projects.isEmpty()) projects.add(Project("01"))
+        if (cur !in projects.indices) cur = 0
+        persist("SAVED")
+        render()
+    }
+
+    private fun undo() {
+        commitTyping()
+        if (undoStack.isEmpty()) {
+            status("НЕЧЕГО ОТМЕНЯТЬ", false)
+            return
+        }
+        redoStack.add(lastSnap)
+        lastSnap = undoStack.removeAt(undoStack.size - 1)
+        applySnap()
+        status("UNDO // ШАГОВ НАЗАД: " + undoStack.size, true)
+    }
+
+    private fun redo() {
+        commitTyping()
+        if (redoStack.isEmpty()) {
+            status("НЕЧЕГО ВОЗВРАЩАТЬ", false)
+            return
+        }
+        undoStack.add(lastSnap)
+        lastSnap = redoStack.removeAt(redoStack.size - 1)
+        applySnap()
+        status("REDO // ШАГОВ ВПЕРЁД: " + redoStack.size, true)
     }
 
     private fun load() {
@@ -502,24 +743,7 @@ chore: служебное
             try {
                 val r = JSONObject(str)
                 cur = r.optInt("cur", 0)
-                val arr = r.getJSONArray("projects")
-                for (n in 0 until arr.length()) {
-                    val o = arr.getJSONObject(n)
-                    val p = Project(o.getString("name"))
-                    val so = o.optJSONObject("s")
-                    if (so != null) {
-                        for (k in keys) {
-                            val ia = so.optJSONArray(k) ?: continue
-                            for (m in 0 until ia.length()) {
-                                val io = ia.getJSONObject(m)
-                                p.list(k).add(
-                                    Item(io.optString("t"), io.optString("b"), io.optBoolean("f"))
-                                )
-                            }
-                        }
-                    }
-                    projects.add(p)
-                }
+                parseProjects(r.getJSONArray("projects"))
             } catch (e: Exception) {
                 projects.clear()
             }
@@ -531,6 +755,83 @@ chore: служебное
             projects.add(p)
         }
         if (cur !in projects.indices) cur = 0
+        lastSnap = snap()
+    }
+
+    // ---------- набор текста прямо на экране ----------
+
+    private fun autoTitle(txt: String): String {
+        for (line in txt.split("\n")) {
+            val l = line.trim()
+            if (l.isNotEmpty()) return if (l.length > 28) l.substring(0, 28) + "…" else l
+        }
+        return "Новая заметка"
+    }
+
+    private fun headInfo(item: Item) {
+        headTv.text = item.t + "  ▼"
+        infoTv.text = "L:" + item.b.split("\n").size + "  C:" + item.b.length
+    }
+
+    private fun onTyped(txt: String) {
+        val key = keys[tab]
+        val items = proj().list(key)
+        var idx = curIdx()
+        if (idx < 0) {
+            if (txt.isEmpty()) return
+            val created = when (key) {
+                "notes" -> Item(autoTitle(txt), txt, false, true)
+                "code" -> Item("Сниппет 1", txt)
+                else -> Item("Страница 1", txt)
+            }
+            items.add(created)
+            sel[tab] = items.size - 1
+            idx = items.size - 1
+        }
+        val item = items[idx]
+        item.b = txt
+        if (item.a) item.t = autoTitle(txt)
+        headInfo(item)
+        pending = true
+        handler.removeCallbacks(commitRun)
+        handler.postDelayed(commitRun, 800)
+    }
+
+    private fun commitTyping() {
+        handler.removeCallbacks(commitRun)
+        if (!pending) return
+        pending = false
+        save()
+        render()
+    }
+
+    private fun hideKb() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(root.windowToken, 0)
+    }
+
+    private fun finishWriting() {
+        commitTyping()
+        hideKb()
+        root.requestFocus()
+    }
+
+    private fun focusScreen() {
+        if (screenEt.visibility != View.VISIBLE) return
+        screenEt.requestFocus()
+        screenEt.setSelection(screenEt.text.length)
+        screenEt.post {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.showSoftInput(screenEt, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun applyFocusMode() {
+        val focusMode = writing || searching
+        for (x in hideViews) x.visibility = if (focusMode) View.GONE else View.VISIBLE
+        for (x in writeOnlyViews) x.visibility = if (writing) View.GONE else View.VISIBLE
+        titleTv.visibility = if (focusMode) View.GONE else View.VISIBLE
+        doneBtn.visibility = if (focusMode) View.VISIBLE else View.GONE
     }
 
     // ---------- выбор записи ----------
@@ -548,9 +849,10 @@ chore: служебное
     }
 
     private fun curIdx(): Int {
-        val vis = visible()
-        if (vis.isEmpty()) return -1
-        if (!vis.contains(sel[tab])) sel[tab] = vis[0]
+        val n = proj().list(keys[tab]).size
+        if (n == 0) return -1
+        if (sel[tab] >= n) sel[tab] = n - 1
+        if (sel[tab] < 0) sel[tab] = 0
         return sel[tab]
     }
 
@@ -563,18 +865,39 @@ chore: служебное
             return
         }
         val names = ArrayList<String>()
+        val kinds = ArrayList<Int>()
+        val now = curIdx()
         for (i in vis) {
             val mark = if (key == "tasks") (if (items[i].f) "☑ " else "☐ ") else ""
             names.add(mark + items[i].t)
+            kinds.add(if (i == now) 1 else 0)
         }
-        AlertDialog.Builder(this)
-            .setTitle(tabNames[tab])
-            .setItems(names.toTypedArray()) { _, w ->
+        if (key != "tasks") {
+            names.add("✎ Переименовать текущую")
+            kinds.add(0)
+        }
+        listDialog(if (query.isEmpty()) tabNames[tab] else "ПОИСК: " + query, names, kinds) { w ->
+            commitTyping()
+            if (w < vis.size) {
                 sel[tab] = vis[w]
                 mode = 0
                 render()
+            } else {
+                renameCurrent()
             }
-            .show()
+        }
+    }
+
+    private fun renameCurrent() {
+        val idx = curIdx()
+        if (idx < 0 || keys[tab] == "tasks") return
+        val item = proj().list(keys[tab])[idx]
+        nameDialog("Название", item.t) {
+            item.t = it
+            item.a = false
+            save()
+            render()
+        }
     }
 
     // ---------- вид экрана ----------
@@ -594,7 +917,7 @@ chore: служебное
             }
             l = Regex("\\*\\*(.+?)\\*\\*").replace(l, "<b>\$1</b>")
             l = Regex("`(.+?)`").replace(l, "<tt>\$1</tt>")
-     sb.append(l).append("<br>")
+            sb.append(l).append("<br>")
         }
         return Html.fromHtml(sb.toString(), Html.FROM_HTML_MODE_LEGACY)
     }
@@ -639,10 +962,13 @@ chore: служебное
         itemsTv.text = "ITEMS: " + total
         sizeTv.text = "SIZE: " + (dbSize / 1024 + 1) + " KB"
         encBtn.text = if (encOn) "🛡 ENC: ON" else "🛡 ENC: OFF"
+        undoBtn.alpha = if (undoStack.isEmpty()) 0.35f else 1f
+        redoBtn.alpha = if (redoStack.isEmpty()) 0.35f else 1f
 
         tabsRow.removeAllViews()
         for (n in keys.indices) {
             val b = mkBtn(tabNames[n], if (n == tab) 1 else 0, 13f) {
+                commitTyping()
                 tab = n
                 mode = 0
                 render()
@@ -656,10 +982,32 @@ chore: служебное
         val items = p.list(key)
         val vis = visible()
         val idx = curIdx()
+        val inlineKey = key == "notes" || key == "code" || key == "html"
+        val editable = mode == 0 && (inlineKey || (key == "data" && !encOn && idx >= 0))
+
+        if (editable) {
+            val want = if (idx >= 0) items[idx].b else ""
+            if (screenEt.text.toString() != want) {
+                suppress = true
+                screenEt.setText(want)
+                suppress = false
+            }
+            val wantType = if (key == "notes") {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            } else {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            }
+            if (screenEt.inputType != wantType) screenEt.inputType = wantType
+        }
+        screenEt.visibility = if (editable) View.VISIBLE else View.GONE
+        screenTv.visibility = if (editable) View.GONE else View.VISIBLE
+
         if (idx < 0) {
             headTv.text = tabNames[tab]
-            infoTv.text = if (query.isEmpty()) "EMPTY" else "NO MATCH"
-            screenTv.text = "// ПУСТО\n// Нажми кнопку внизу"
+            infoTv.text = "EMPTY"
+            if (!editable) screenTv.text = "// ПУСТО\n// Нажми кнопку внизу"
             act1.text = "КОПИР."
         } else if (key == "tasks") {
             headTv.text = tabNames[tab] + "  ▼"
@@ -678,11 +1026,13 @@ chore: служебное
             act1.text = if (items[idx].f) "ВЕРНУТЬ" else "✓ ГОТОВО"
         } else {
             val item = items[idx]
-            headTv.text = item.t + "  ▼"
-            infoTv.text = "L:" + item.b.split("\n").size + "  C:" + item.b.length
-            screenTv.text = renderBody(key, item)
+            headInfo(item)
+            if (!editable) screenTv.text = renderBody(key, item)
             act1.text = "КОПИР."
         }
+        if (query.isNotEmpty()) infoTv.text = "FOUND " + vis.size
+
+        screenEt.textSize = fs.toFloat()
         screenTv.textSize = fs.toFloat()
         modeRow.visibility = if (key == "tasks") View.GONE else View.VISIBLE
         for (n in 0..3) {
@@ -717,16 +1067,47 @@ chore: служебное
         }
     }
 
+    private fun onAdd() {
+        val key = keys[tab]
+        if (key == "tasks" || key == "data") editor(key, -1) else newInline(key)
+    }
+
+    private fun newInline(key: String) {
+        commitTyping()
+        val items = proj().list(key)
+        val item = when (key) {
+            "notes" -> Item("Новая заметка", "", false, true)
+            "code" -> Item("Сниппет " + (items.size + 1), "")
+            else -> Item("Страница " + (items.size + 1), template)
+        }
+        items.add(item)
+        sel[tab] = items.size - 1
+        mode = 0
+        save()
+        render()
+        focusScreen()
+    }
+
     private fun onEdit() {
-        val idx = curIdx()
-        if (idx < 0) {
-            status("NO DATA", false)
+        val key = keys[tab]
+        if (key == "tasks" || key == "data") {
+            val idx = curIdx()
+            if (idx < 0) {
+                status("NO DATA", false)
+            } else {
+                editor(key, idx)
+            }
         } else {
-            editor(keys[tab], idx)
+            if (mode != 0) {
+                mode = 0
+                render()
+            }
+            focusScreen()
         }
     }
 
     private fun onDelete() {
+        commitTyping()
         val idx = curIdx()
         if (idx < 0) {
             status("NO DATA", false)
@@ -739,16 +1120,11 @@ chore: служебное
             sel[tab] = maxOf(0, idx - 1)
             save()
             render()
-            status("DELETED", true)
+            status("DELETED // МОЖНО ОТМЕНИТЬ ↩", true)
         }
     }
 
     private fun pasteClip() {
-        val idx = curIdx()
-        if (idx < 0) {
-            status("NO DATA", false)
-            return
-        }
         val key = keys[tab]
         if (key == "tasks") return
         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -758,130 +1134,112 @@ chore: служебное
             status("CLIPBOARD EMPTY", false)
             return
         }
-        val item = proj().list(key)[idx]
-        item.b = if (item.b.isEmpty()) txt else item.b + "\n" + txt
-        save()
-        render()
+        val inline = key == "notes" || key == "code" || key == "html" || (key == "data" && !encOn)
+        if (!inline || (key == "data" && curIdx() < 0)) {
+            status("ДЛЯ ВСТАВКИ ВЫКЛЮЧИ ENC", false)
+            return
+        }
+        if (mode != 0) {
+            mode = 0
+            render()
+        }
+        val pos = if (screenEt.hasFocus()) screenEt.selectionStart else screenEt.text.length
+        screenEt.text.insert(maxOf(pos, 0), txt)
         status("PASTED " + txt.length + " CHARS", true)
     }
 
-    private fun confirm(msg: String, onYes: () -> Unit) {
-        AlertDialog.Builder(this)
-            .setMessage(msg)
-            .setPositiveButton("ДА") { _, _ -> onYes() }
-            .setNegativeButton("НЕТ", null)
-            .show()
-    }
-
-    private fun nameDialog(title: String, initial: String, onOk: (String) -> Unit) {
-        val wrap = LinearLayout(this)
-        wrap.setPadding(dp(16), dp(8), dp(16), 0)
-        val et = EditText(this)
-        et.setText(initial)
-        et.isSingleLine = true
-        wrap.addView(et, lp(MATCH, WRAP))
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(wrap)
-            .setPositiveButton("ОК") { _, _ ->
-                val s = et.text.toString().trim()
-                if (s.isNotEmpty()) onOk(s)
-            }
-            .setNegativeButton("ОТМЕНА", null)
-            .show()
-    }
-
     private fun projectsDialog() {
+        commitTyping()
         val names = ArrayList<String>()
-        for (p in projects) names.add(p.name)
+        val kinds = ArrayList<Int>()
+        for (i in projects.indices) {
+            names.add(projects[i].name)
+            kinds.add(if (i == cur) 1 else 0)
+        }
         names.add("＋ Новый проект")
+        kinds.add(0)
         names.add("✎ Переименовать текущий")
+        kinds.add(0)
         names.add("✕ Удалить текущий")
-        AlertDialog.Builder(this)
-            .setTitle("Проекты")
-            .setItems(names.toTypedArray()) { _, w ->
-                val n = projects.size
-                if (w < n) {
-                    cur = w
+        kinds.add(2)
+        listDialog("ПРОЕКТЫ", names, kinds) { w ->
+            val n = projects.size
+            if (w < n) {
+                cur = w
+                mode = 0
+                save()
+                render()
+            } else if (w == n) {
+                nameDialog("Новый проект", "") {
+                    projects.add(Project(it))
+                    cur = projects.size - 1
                     mode = 0
                     save()
                     render()
-                } else if (w == n) {
-                    nameDialog("Новый проект", "") {
-                        projects.add(Project(it))
-                        cur = projects.size - 1
+                }
+            } else if (w == n + 1) {
+                nameDialog("Переименовать проект", proj().name) {
+                    proj().name = it
+                    save()
+                    render()
+                }
+            } else {
+                if (projects.size > 1) {
+                    confirm("Удалить проект «" + proj().name + "» со всем содержимым?") {
+                        projects.removeAt(cur)
+                        cur = 0
                         mode = 0
                         save()
                         render()
                     }
-                } else if (w == n + 1) {
-                    nameDialog("Переименовать", proj().name) {
-                        proj().name = it
-                        save()
-                        render()
-                    }
                 } else {
-                    if (projects.size > 1) {
-                        confirm("Удалить проект «${proj().name}» со всем содержимым?") {
-                            projects.removeAt(cur)
-                            cur = 0
-                            mode = 0
-                            save()
-                            render()
-                        }
-                    } else {
-                        toast("Нельзя удалить единственный проект")
-                    }
+                    toast("Нельзя удалить единственный проект")
                 }
             }
-            .show()
+        }
     }
 
     private fun confDialog() {
-        val names = arrayOf(
+        val names = listOf(
             "Текст экрана крупнее (A+)",
             "Текст экрана мельче (A−)",
             "Экспорт всех данных в .json",
             "О приложении"
         )
-        AlertDialog.Builder(this)
-            .setTitle("CONF")
-            .setItems(names) { _, w ->
-                if (w == 0) {
-                    fs = minOf(fs + 2, 30)
-                    prefs.edit().putInt("fs", fs).apply()
-                    render()
-                } else if (w == 1) {
-                    fs = maxOf(fs - 2, 10)
-                    prefs.edit().putInt("fs", fs).apply()
-                    render()
-                } else if (w == 2) {
-                    saveFile("dev-notepad-backup.json", "application/json", prefs.getString("db", "{}") ?: "{}")
-                } else {
-                    AlertDialog.Builder(this)
-                        .setTitle("Dev-блокнот")
-                        .setMessage("Заметки, код, задачи, данные и HTML по проектам. Всё хранится на телефоне.\n\nENC скрывает значения во вкладке ДАННЫЕ, это маскировка, а не шифрование.")
-                        .setPositiveButton("OK", null)
-                        .show()
-                }
+        listDialog("CONF", names, List(names.size) { 0 }) { w ->
+            if (w == 0) {
+                fs = minOf(fs + 2, 30)
+                prefs.edit().putInt("fs", fs).apply()
+                render()
+            } else if (w == 1) {
+                fs = maxOf(fs - 2, 10)
+                prefs.edit().putInt("fs", fs).apply()
+                render()
+            } else if (w == 2) {
+                saveFile("dev-notepad-backup.json", "application/json", prefs.getString("db", "{}") ?: "{}")
+            } else {
+                msgDialog(
+                    "Dev-блокнот",
+                    "Заметки, код, задачи, данные и HTML по проектам. Всё хранится на телефоне.\n\n" +
+                        "Пиши прямо на зелёном экране, сохраняется само.\n\n" +
+                        "ENC скрывает значения во вкладке ДАННЫЕ, это маскировка, а не шифрование.\n\n" +
+                        "↩ и ↪ отменяют и возвращают изменения, пока приложение открыто."
+                )
             }
-            .show()
+        }
     }
 
     private fun gitDialog() {
-        val names = arrayOf("build.yml (GitHub Actions)", ".gitignore (Android)", "Шаблон коммита")
-        AlertDialog.Builder(this)
-            .setTitle("GIT: скопировать шаблон")
-            .setItems(names) { _, w ->
-                val txt = when (w) {
-                    0 -> gitWorkflow
-                    1 -> gitIgnore
-                    else -> gitCommit
-                }
-                copy(txt)
-                status("GIT COPIED: " + names[w], true)
+        val names = listOf("build.yml (GitHub Actions)", ".gitignore (Android)", "Шаблон коммита")
+        listDialog("GIT: СКОПИРОВАТЬ ШАБЛОН", names, List(names.size) { 0 }) { w ->
+            val txt = when (w) {
+                0 -> gitWorkflow
+                1 -> gitIgnore
+                else -> gitCommit
             }
-            .show()
+            copy(txt)
+            status("GIT COPIED: " + names[w], true)
+        }
     }
 
     private fun debugDialog() {
@@ -920,11 +1278,7 @@ chore: служебное
             sb.append("HTML-теги: открыто ").append(opens).append(", закрыто ").append(closes)
             sb.append(if (opens == closes) "  OK" else "  НЕ СХОДИТСЯ").append("\n")
         }
-        AlertDialog.Builder(this)
-            .setTitle("DEBUG")
-            .setMessage(sb.toString())
-            .setPositiveButton("OK", null)
-            .show()
+        msgDialog("DEBUG", sb.toString())
         status(jsonMsg, true)
     }
 
@@ -1016,17 +1370,28 @@ chore: служебное
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (previewing) closePreview() else super.onBackPressed()
+        if (previewing) {
+            closePreview()
+        } else if (writing || searching) {
+            finishWriting()
+        } else {
+            super.onBackPressed()
+        }
     }
 
-    // ---------- редактор ----------
+    override fun onPause() {
+        super.onPause()
+        commitTyping()
+    }
+
+    // ---------- окно для задач и данных ----------
 
     private fun editor(key: String, idx: Int) {
         val items = proj().list(key)
         val isNew = idx < 0
-        val item = if (isNew) Item("", if (key == "html") template else "") else items[idx]
+        val item = if (isNew) Item("", "") else items[idx]
         val k = keys.indexOf(key)
-        val dialogTitles = listOf("Заметка", "Сниппет кода", "Задача / баг", "Данные проекта", "HTML-файл")
+        val dialogTitles = listOf("ЗАМЕТКА", "СНИППЕТ КОДА", "ЗАДАЧА / БАГ", "ДАННЫЕ ПРОЕКТА", "HTML-ФАЙЛ")
         val titleHints = listOf(
             "Заголовок",
             "Название (напр. Кнопка с анимацией)",
@@ -1038,50 +1403,24 @@ chore: служебное
 
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(16), dp(8), dp(16), 0)
-
-        val et = EditText(this)
-        et.setText(item.t)
-        et.hint = titleHints[k]
-        if (key == "tasks") {
-            et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        } else {
-            et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        }
+        val et = mkInput(titleHints[k], item.t, key == "tasks")
         col.addView(et, lp(MATCH, WRAP))
-
-        val eb = EditText(this)
-        eb.setText(item.b)
-        eb.hint = bodyHints[k]
-        eb.typeface = Typeface.MONOSPACE
-        eb.textSize = 14f
-        eb.minLines = 8
-        eb.gravity = Gravity.TOP or Gravity.START
-        if (key == "notes") {
-            eb.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        } else {
-            eb.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        }
-        if (key == "tasks") eb.visibility = View.GONE
-        col.addView(eb, lp(MATCH, WRAP))
-
-        val sv = ScrollView(this)
+        val eb: EditText? = if (key == "tasks") null else mkInput(bodyHints[k], item.b, true)
+        if (eb != null) col.addView(eb, gap(lp(MATCH, WRAP), 8))
+        val sv = MaxHeightScrollView(this, (resources.displayMetrics.heightPixels * 0.4f).toInt())
         sv.addView(col)
 
         val commit: (String?) -> Unit = { bug ->
             val t = et.text.toString().trim()
-            val body = eb.text.toString()
+            val body = eb?.text?.toString() ?: ""
             if (t.isNotEmpty() || body.isNotEmpty()) {
                 item.t = if (t.isEmpty()) "Без названия" else t
+                item.a = false
                 item.b = if (key == "tasks") (bug ?: item.b) else body
                 if (isNew) {
                     items.add(item)
                     sel[k] = items.size - 1
                     mode = 0
-                    if (query.isNotEmpty()) searchEt.setText("")
                 }
                 save()
                 render()
@@ -1089,19 +1428,15 @@ chore: служебное
             }
         }
 
-        val dlg = AlertDialog.Builder(this)
-            .setTitle(dialogTitles[k])
-            .setView(sv)
+        val btns = ArrayList<DBtn>()
+        btns.add(DBtn("ОТМЕНА", 0) {})
         if (key == "tasks" && isNew) {
-            dlg.setPositiveButton("ЗАДАЧА") { _, _ -> commit("") }
-            dlg.setNeutralButton("БАГ") { _, _ -> commit("bug") }
+            btns.add(DBtn("ЗАДАЧА", 1) { commit("") })
+            btns.add(DBtn("БАГ", 2) { commit("bug") })
         } else {
-            dlg.setPositiveButton("СОХРАНИТЬ") { _, _ -> commit(null) }
+            btns.add(DBtn("СОХРАНИТЬ", 1) { commit(null) })
         }
-        dlg.setNegativeButton("ОТМЕНА", null)
-        val d = dlg.create()
-        d.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        d.show()
+        openDialog(dialogTitles[k], sv, btns, true)
     }
 
     // ---------- сборка интерфейса ----------
@@ -1122,16 +1457,28 @@ chore: служебное
         root.setPadding(dp(10), dp(6), dp(10), dp(10))
         root.isFocusableInTouchMode = true
 
-        // заголовок
-        val title = TextView(this)
-        title.text = "★  DEV - БЛОКНОТ  ★"
-        title.setTextColor(amber)
-        title.textSize = 20f
-        title.typeface = mono(true)
-        title.gravity = Gravity.CENTER
-        title.letterSpacing = 0.1f
-        title.setPadding(0, dp(2), 0, dp(4))
-        root.addView(title, lp(MATCH, WRAP))
+        // заголовок, отмена, возврат
+        val trow = LinearLayout(this)
+        trow.orientation = LinearLayout.HORIZONTAL
+        trow.gravity = Gravity.CENTER_VERTICAL
+        undoBtn = mkBtn("↩", 0, 20f) { undo() }
+        redoBtn = mkBtn("↪", 0, 20f) { redo() }
+        doneBtn = mkBtn("✓ ГОТОВО", 1, 14f) { finishWriting() }
+        doneBtn.visibility = View.GONE
+        titleTv = TextView(this)
+        titleTv.text = "★  DEV - БЛОКНОТ  ★"
+        titleTv.setTextColor(amber)
+        titleTv.textSize = 17f
+        titleTv.typeface = mono(true)
+        titleTv.gravity = Gravity.CENTER
+        titleTv.letterSpacing = 0.05f
+        trow.addView(undoBtn, lp(dp(48), dp(40)))
+        trow.addView(titleTv, lp(0, WRAP, 1f))
+        trow.addView(doneBtn, lp(0, dp(40), 1f).also {
+            it.leftMargin = dp(6)
+            })
+        trow.addView(redoBtn, lp(dp(48), dp(40)))
+        root.addView(trow, lp(MATCH, WRAP))
 
         // панель проекта
         val bar = LinearLayout(this)
@@ -1165,6 +1512,7 @@ chore: служебное
         }
         bar.addView(stat, lp(WRAP, WRAP))
         root.addView(bar, gap(lp(MATCH, dp(60)), 4))
+        hideViews.add(bar)
 
         // вкладки
         val hs = HorizontalScrollView(this)
@@ -1173,6 +1521,7 @@ chore: служебное
         tabsRow.orientation = LinearLayout.HORIZONTAL
         hs.addView(tabsRow)
         root.addView(hs, gap(lp(MATCH, WRAP), 8))
+        writeOnlyViews.add(hs)
 
         // инструменты
         val tools = LinearLayout(this)
@@ -1181,6 +1530,7 @@ chore: служебное
         for (n in toolDefs.indices) {
             val b = mkBtn(toolDefs[n], 0, 11f) {
                 if (n == 0) {
+                    commitTyping()
                     tab = 1
                     mode = 0
                     render()
@@ -1197,6 +1547,7 @@ chore: служебное
             tools.addView(b, tp)
         }
         root.addView(tools, gap(lp(MATCH, WRAP), 8))
+        hideViews.add(tools)
 
         // поиск, CONF, ENC
         val srow = LinearLayout(this)
@@ -1219,9 +1570,21 @@ chore: служебное
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 query = (s?.toString() ?: "").trim().lowercase()
+                if (query.isNotEmpty()) {
+                    val vis = visible()
+                    if (vis.isEmpty()) {
+                        status("NO MATCH", false)
+                    } else if (!vis.contains(curIdx())) {
+                        sel[tab] = vis[0]
+                    }
+                }
                 render()
             }
         })
+        searchEt.setOnFocusChangeListener { _, has ->
+            searching = has
+            applyFocusMode()
+        }
         srow.addView(searchEt, lp(0, dp(44), 1f))
         val conf = mkBtn("⚙ CONF", 0, 12f) { confDialog() }
         srow.addView(conf, lp(WRAP, dp(44)).also { it.leftMargin = dp(6) })
@@ -1233,6 +1596,7 @@ chore: служебное
         }
         srow.addView(encBtn, lp(WRAP, dp(44)).also { it.leftMargin = dp(6) })
         root.addView(srow, gap(lp(MATCH, WRAP), 8))
+        writeOnlyViews.add(srow)
 
         // большой экран записи
         val card = LinearLayout(this)
@@ -1252,6 +1616,10 @@ chore: служебное
         headTv.maxLines = 1
         headTv.ellipsize = TextUtils.TruncateAt.END
         headTv.setOnClickListener { pickDialog() }
+        headTv.setOnLongClickListener {
+            renameCurrent()
+            true
+        }
         head.addView(headTv, lp(0, WRAP, 1f))
         infoTv = TextView(this)
         infoTv.setTextColor(dim)
@@ -1263,12 +1631,40 @@ chore: служебное
         val screenBox = FrameLayout(this)
         screenBox.background = ScreenDrawable(den)
         screenBox.setPadding(dp(14), dp(14), dp(14), dp(14))
-        screenSv = ScrollView(this)
+        val screenSv = ScrollView(this)
+        screenSv.isFillViewport = true
+        val holder = FrameLayout(this)
+
+        screenEt = EditText(this)
+        screenEt.background = null
+        screenEt.setTextColor(Color.parseColor("#DFF5D2"))
+        screenEt.setHintTextColor(Color.parseColor("#7FA06F"))
+        screenEt.hint = "// Пиши здесь…"
+        screenEt.typeface = mono(false)
+        screenEt.gravity = Gravity.TOP or Gravity.START
+        screenEt.setPadding(dp(4), dp(4), dp(4), dp(4))
+        screenEt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        screenEt.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (!suppress) onTyped(s?.toString() ?: "")
+            }
+        })
+        screenEt.setOnFocusChangeListener { _, has ->
+            writing = has
+            applyFocusMode()
+        }
+        holder.addView(screenEt, FrameLayout.LayoutParams(MATCH, MATCH))
+
         screenTv = TextView(this)
         screenTv.setTextColor(Color.parseColor("#DFF5D2"))
         screenTv.typeface = mono(false)
         screenTv.setPadding(dp(4), dp(4), dp(4), dp(4))
-        screenSv.addView(screenTv)
+        holder.addView(screenTv, FrameLayout.LayoutParams(MATCH, WRAP))
+
+        screenSv.addView(holder)
         screenBox.addView(screenSv, FrameLayout.LayoutParams(MATCH, MATCH))
         val sbp = lp(MATCH, 0, 1f)
         sbp.topMargin = dp(8)
@@ -1289,6 +1685,7 @@ chore: служебное
                 if (n == 4) {
                     pasteClip()
                 } else {
+                    commitTyping()
                     mode = n
                     render()
                 }
@@ -1317,6 +1714,7 @@ chore: служебное
         st.addView(led, lp(dp(12), dp(12)).also { it.rightMargin = dp(10) })
         st.addView(statusTv, lp(0, WRAP, 1f))
         root.addView(st, gap(lp(MATCH, WRAP), 8))
+        hideViews.add(st)
 
         // КОПИР. / ПРАВИТЬ / УДАЛИТЬ
         val arow = LinearLayout(this)
@@ -1328,6 +1726,7 @@ chore: служебное
         arow.addView(act2, lp(0, dp(48), 1f).also { it.rightMargin = dp(6) })
         arow.addView(act3, lp(0, dp(48), 1f))
         root.addView(arow, gap(lp(MATCH, WRAP), 8))
+        hideViews.add(arow)
 
         // кнопка добавления
         addBtn = Button(this)
@@ -1339,8 +1738,9 @@ chore: служебное
         addBtn.stateListAnimator = null
         addBtn.minHeight = 0
         addBtn.minimumHeight = 0
-        addBtn.setOnClickListener { editor(keys[tab], -1) }
+        addBtn.setOnClickListener { onAdd() }
         root.addView(addBtn, gap(lp(MATCH, dp(58)), 8))
+        hideViews.add(addBtn)
 
         setContentView(root)
         render()
