@@ -249,7 +249,7 @@ class HazardDrawable(private val d: Float, private val pressed: Boolean) : Drawa
         val clip = Path()
         clip.addRoundRect(r, rad, rad, Path.Direction.CW)
         canvas.clipPath(clip)
-        val band = 38f * d
+        val band = 26f * d
         val s = 16f * d
         val hh = r.height()
         for (side in 0..1) {
@@ -305,7 +305,7 @@ class MainActivity : Activity() {
     private val keys = listOf("notes", "code", "tasks", "data", "html")
     private val tabNames = listOf("ЗАМЕТКИ", "КОД", "ЗАДАЧИ", "ДАННЫЕ", "HTML")
     private val addLabels = listOf(
-        "＋ ЗАМЕТКУ", "＋ СНИППЕТ", "＋ ЗАДАЧУ / БАГ", "＋ ДАННЫЕ", "＋ HTML-ФАЙЛ"
+        "＋ ЗАМЕТКА", "＋ СНИППЕТ", "＋ ЗАДАЧА", "＋ ДАННЫЕ", "＋ HTML"
     )
 
     private val template = """
@@ -395,7 +395,6 @@ chore: служебное
     private lateinit var titleTv: TextView
     private lateinit var undoBtn: Button
     private lateinit var redoBtn: Button
-    private lateinit var doneBtn: Button
     private lateinit var projTv: TextView
     private lateinit var saveTv: TextView
     private lateinit var itemsTv: TextView
@@ -491,7 +490,7 @@ chore: служебное
         b.minimumHeight = 0
         b.minWidth = 0
         b.minimumWidth = 0
-        b.setPadding(dp(8), dp(4), dp(8), dp(4))
+        b.setPadding(dp(6), dp(4), dp(6), dp(4))
         b.setOnClickListener { onClick() }
         return b
     }
@@ -580,7 +579,7 @@ chore: служебное
     }
 
     private fun confirm(msg: String, onYes: () -> Unit) {
-    val tv = TextView(this)
+        val tv = TextView(this)
         tv.text = msg
         tv.setTextColor(fg)
         tv.textSize = 15f
@@ -830,8 +829,7 @@ chore: служебное
         val focusMode = writing || searching
         for (x in hideViews) x.visibility = if (focusMode) View.GONE else View.VISIBLE
         for (x in writeOnlyViews) x.visibility = if (writing) View.GONE else View.VISIBLE
-        titleTv.visibility = if (focusMode) View.GONE else View.VISIBLE
-        doneBtn.visibility = if (focusMode) View.VISIBLE else View.GONE
+        addBtn.text = if (focusMode) "✓ ГОТОВО" else addLabels[tab]
     }
 
     // ---------- выбор записи ----------
@@ -854,6 +852,21 @@ chore: служебное
         if (sel[tab] >= n) sel[tab] = n - 1
         if (sel[tab] < 0) sel[tab] = 0
         return sel[tab]
+    }
+
+    private fun step(d: Int) {
+        commitTyping()
+        val vis = visible()
+        if (vis.isEmpty()) {
+            status("NO DATA", false)
+            return
+        }
+        var pos = vis.indexOf(curIdx())
+        pos = if (pos < 0) 0 else (pos + d + vis.size) % vis.size
+        sel[tab] = vis[pos]
+        mode = 0
+        render()
+        status("" + (pos + 1) + " / " + vis.size, true)
     }
 
     private fun pickDialog() {
@@ -973,11 +986,11 @@ chore: служебное
                 mode = 0
                 render()
             }
-            val bp = lp(WRAP, dp(44))
+            val bp = lp(WRAP, dp(48))
             bp.rightMargin = dp(6)
             tabsRow.addView(b, bp)
         }
-        addBtn.text = addLabels[tab]
+        addBtn.text = if (writing || searching) "✓ ГОТОВО" else addLabels[tab]
 
         val items = p.list(key)
         val vis = visible()
@@ -1222,6 +1235,7 @@ chore: служебное
                     "Dev-блокнот",
                     "Заметки, код, задачи, данные и HTML по проектам. Всё хранится на телефоне.\n\n" +
                         "Пиши прямо на зелёном экране, сохраняется само.\n\n" +
+                        "◀ и ▶ листают записи.\n\n" +
                         "ENC скрывает значения во вкладке ДАННЫЕ, это маскировка, а не шифрование.\n\n" +
                         "↩ и ↪ отменяют и возвращают изменения, пока приложение открыто."
                 )
@@ -1339,15 +1353,6 @@ chore: служебное
         col.orientation = LinearLayout.VERTICAL
         col.background = CamoDrawable()
         col.setPadding(dp(8), dp(8), dp(8), dp(8))
-        val bar = LinearLayout(this)
-        bar.orientation = LinearLayout.HORIZONTAL
-        val back = mkBtn("◀ НАЗАД", 0, 14f) { closePreview() }
-        val file = mkBtn("В ФАЙЛ .html", 0, 14f) { saveHtml(name, html) }
-        val bp = lp(0, dp(46), 1f)
-        bp.rightMargin = dp(6)
-        bar.addView(back, bp)
-        bar.addView(file, lp(0, dp(46), 1f))
-        col.addView(bar, lp(MATCH, WRAP))
         val wv = WebView(this)
         wv.settings.javaScriptEnabled = true
         wv.settings.domStorageEnabled = true
@@ -1355,7 +1360,16 @@ chore: служебное
         wv.webViewClient = WebViewClient()
         wv.webChromeClient = WebChromeClient()
         wv.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
-        col.addView(wv, gap(lp(MATCH, 0, 1f), 8))
+        col.addView(wv, lp(MATCH, 0, 1f))
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        val back = mkBtn("◀ НАЗАД", 0, 14f) { closePreview() }
+        val file = mkBtn("В ФАЙЛ .html", 0, 14f) { saveHtml(name, html) }
+        val bp = lp(0, dp(56), 1f)
+        bp.rightMargin = dp(6)
+        bar.addView(back, bp)
+        bar.addView(file, lp(0, dp(56), 1f))
+        col.addView(bar, gap(lp(MATCH, WRAP), 8))
         webView = wv
         previewing = true
         setContentView(col)
@@ -1457,30 +1471,19 @@ chore: служебное
         root.setPadding(dp(10), dp(6), dp(10), dp(10))
         root.isFocusableInTouchMode = true
 
-        // заголовок, отмена, возврат
-        val trow = LinearLayout(this)
-        trow.orientation = LinearLayout.HORIZONTAL
-        trow.gravity = Gravity.CENTER_VERTICAL
-        undoBtn = mkBtn("↩", 0, 20f) { undo() }
-        redoBtn = mkBtn("↪", 0, 20f) { redo() }
-        doneBtn = mkBtn("✓ ГОТОВО", 1, 14f) { finishWriting() }
-        doneBtn.visibility = View.GONE
+        // 1. заголовок
         titleTv = TextView(this)
         titleTv.text = "★  DEV - БЛОКНОТ  ★"
         titleTv.setTextColor(amber)
-        titleTv.textSize = 17f
+        titleTv.textSize = 18f
         titleTv.typeface = mono(true)
         titleTv.gravity = Gravity.CENTER
-        titleTv.letterSpacing = 0.05f
-        trow.addView(undoBtn, lp(dp(48), dp(40)))
-        trow.addView(titleTv, lp(0, WRAP, 1f))
-        trow.addView(doneBtn, lp(0, dp(40), 1f).also {
-            it.leftMargin = dp(6)
-            })
-        trow.addView(redoBtn, lp(dp(48), dp(40)))
-        root.addView(trow, lp(MATCH, WRAP))
+        titleTv.letterSpacing = 0.08f
+        titleTv.setPadding(0, dp(2), 0, dp(4))
+        root.addView(titleTv, lp(MATCH, WRAP))
+        hideViews.add(titleTv)
 
-        // панель проекта
+        // 2. панель проекта
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
@@ -1514,91 +1517,7 @@ chore: служебное
         root.addView(bar, gap(lp(MATCH, dp(60)), 4))
         hideViews.add(bar)
 
-        // вкладки
-        val hs = HorizontalScrollView(this)
-        hs.isHorizontalScrollBarEnabled = false
-        tabsRow = LinearLayout(this)
-        tabsRow.orientation = LinearLayout.HORIZONTAL
-        hs.addView(tabsRow)
-        root.addView(hs, gap(lp(MATCH, WRAP), 8))
-        writeOnlyViews.add(hs)
-
-        // инструменты
-        val tools = LinearLayout(this)
-        tools.orientation = LinearLayout.HORIZONTAL
-        val toolDefs = listOf("</>\nSNIPS", "🛠\nDEBUG", "▶\nRUN", "🔀\nGIT")
-        for (n in toolDefs.indices) {
-            val b = mkBtn(toolDefs[n], 0, 11f) {
-                if (n == 0) {
-                    commitTyping()
-                    tab = 1
-                    mode = 0
-                    render()
-                } else if (n == 1) {
-                    debugDialog()
-                } else if (n == 2) {
-                    runCurrent()
-                } else {
-                    gitDialog()
-                }
-            }
-            val tp = lp(0, dp(52), 1f)
-            if (n < 3) tp.rightMargin = dp(6)
-            tools.addView(b, tp)
-        }
-        root.addView(tools, gap(lp(MATCH, WRAP), 8))
-        hideViews.add(tools)
-
-        // поиск, CONF, ENC
-        val srow = LinearLayout(this)
-        srow.orientation = LinearLayout.HORIZONTAL
-        srow.gravity = Gravity.CENTER_VERTICAL
-        searchEt = EditText(this)
-        searchEt.hint = "🔍 SCAN TARGET"
-        searchEt.setHintTextColor(dim)
-        searchEt.setTextColor(fg)
-        searchEt.textSize = 13f
-        searchEt.typeface = mono(false)
-        searchEt.isSingleLine = true
-        searchEt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        searchEt.background = PanelDrawable(
-            den, Color.parseColor("#151A10"), Color.parseColor("#0E120A"), Color.parseColor("#060804"), false
-        )
-        searchEt.setPadding(dp(14), 0, dp(14), 0)
-        searchEt.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                query = (s?.toString() ?: "").trim().lowercase()
-                if (query.isNotEmpty()) {
-                    val vis = visible()
-                    if (vis.isEmpty()) {
-                        status("NO MATCH", false)
-                    } else if (!vis.contains(curIdx())) {
-                        sel[tab] = vis[0]
-                    }
-                }
-                render()
-            }
-        })
-        searchEt.setOnFocusChangeListener { _, has ->
-            searching = has
-            applyFocusMode()
-        }
-        srow.addView(searchEt, lp(0, dp(44), 1f))
-        val conf = mkBtn("⚙ CONF", 0, 12f) { confDialog() }
-        srow.addView(conf, lp(WRAP, dp(44)).also { it.leftMargin = dp(6) })
-        encBtn = mkBtn("", 0, 12f) {
-            encOn = !encOn
-            prefs.edit().putBoolean("enc", encOn).apply()
-            render()
-            status(if (encOn) "ENC ON // DATA MASKED" else "ENC OFF // DATA VISIBLE", true)
-        }
-        srow.addView(encBtn, lp(WRAP, dp(44)).also { it.leftMargin = dp(6) })
-        root.addView(srow, gap(lp(MATCH, WRAP), 8))
-        writeOnlyViews.add(srow)
-
-        // большой экран записи
+        // 3. большой зелёный экран
         val card = LinearLayout(this)
         card.orientation = LinearLayout.VERTICAL
         card.background = PanelDrawable(
@@ -1696,7 +1615,7 @@ chore: служебное
         card.addView(modeRow, lp(MATCH, WRAP))
         root.addView(card, gap(lp(MATCH, 0, 1f), 8))
 
-        // строка статуса
+        // 4. строка статуса
         val st = LinearLayout(this)
         st.orientation = LinearLayout.HORIZONTAL
         st.gravity = Gravity.CENTER_VERTICAL
@@ -1716,31 +1635,130 @@ chore: служебное
         root.addView(st, gap(lp(MATCH, WRAP), 8))
         hideViews.add(st)
 
-        // КОПИР. / ПРАВИТЬ / УДАЛИТЬ
+        // 5. ◀ КОПИР. ПРАВИТЬ УДАЛИТЬ ▶
         val arow = LinearLayout(this)
         arow.orientation = LinearLayout.HORIZONTAL
-        act1 = mkBtn("КОПИР.", 0, 14f) { onAct1() }
-        val act2 = mkBtn("ПРАВИТЬ", 0, 14f) { onEdit() }
-        val act3 = mkBtn("УДАЛИТЬ", 2, 14f) { onDelete() }
-        arow.addView(act1, lp(0, dp(48), 1f).also { it.rightMargin = dp(6) })
-        arow.addView(act2, lp(0, dp(48), 1f).also { it.rightMargin = dp(6) })
-        arow.addView(act3, lp(0, dp(48), 1f))
+        val prev = mkBtn("◀", 0, 16f) { step(-1) }
+        val next = mkBtn("▶", 0, 16f) { step(1) }
+        act1 = mkBtn("КОПИР.", 0, 12f) { onAct1() }
+        val act2 = mkBtn("ПРАВИТЬ", 0, 12f) { onEdit() }
+        val act3 = mkBtn("УДАЛИТЬ", 2, 12f) { onDelete() }
+        arow.addView(prev, lp(0, dp(52), 0.55f).also { it.rightMargin = dp(5) })
+        arow.addView(act1, lp(0, dp(52), 1f).also { it.rightMargin = dp(5) })
+        arow.addView(act2, lp(0, dp(52), 1f).also { it.rightMargin = dp(5) })
+        arow.addView(act3, lp(0, dp(52), 1f).also { it.rightMargin = dp(5) })
+        arow.addView(next, lp(0, dp(52), 0.55f))
         root.addView(arow, gap(lp(MATCH, WRAP), 8))
         hideViews.add(arow)
 
-        // кнопка добавления
+        // 6. вкладки
+        val hs = HorizontalScrollView(this)
+        hs.isHorizontalScrollBarEnabled = false
+        tabsRow = LinearLayout(this)
+        tabsRow.orientation = LinearLayout.HORIZONTAL
+        hs.addView(tabsRow)
+        root.addView(hs, gap(lp(MATCH, WRAP), 8))
+        hideViews.add(hs)
+
+        // 7. инструменты
+        val tools = LinearLayout(this)
+        tools.orientation = LinearLayout.HORIZONTAL
+        val toolDefs = listOf("</>\nSNIPS", "🛠\nDEBUG", "▶\nRUN", "🔀\nGIT")
+        for (n in toolDefs.indices) {
+            val b = mkBtn(toolDefs[n], 0, 11f) {
+                if (n == 0) {
+                    commitTyping()
+                    tab = 1
+                    mode = 0
+                    render()
+                } else if (n == 1) {
+                    debugDialog()
+                } else if (n == 2) {
+                    runCurrent()
+                } else {
+                    gitDialog()
+                }
+            }
+            val tp = lp(0, dp(54), 1f)
+            if (n < 3) tp.rightMargin = dp(6)
+            tools.addView(b, tp)
+        }
+        root.addView(tools, gap(lp(MATCH, WRAP), 8))
+        hideViews.add(tools)
+
+        // 8. поиск, CONF, ENC
+        val srow = LinearLayout(this)
+        srow.orientation = LinearLayout.HORIZONTAL
+        srow.gravity = Gravity.CENTER_VERTICAL
+        searchEt = EditText(this)
+        searchEt.hint = "🔍 SCAN TARGET"
+        searchEt.setHintTextColor(dim)
+        searchEt.setTextColor(fg)
+        searchEt.textSize = 13f
+        searchEt.typeface = mono(false)
+        searchEt.isSingleLine = true
+        searchEt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        searchEt.background = PanelDrawable(
+            den, Color.parseColor("#151A10"), Color.parseColor("#0E120A"), Color.parseColor("#060804"), false
+        )
+        searchEt.setPadding(dp(14), 0, dp(14), 0)
+        searchEt.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                query = (s?.toString() ?: "").trim().lowercase()
+                if (query.isNotEmpty()) {
+                    val vis = visible()
+                    if (vis.isEmpty()) {
+                        status("NO MATCH", false)
+                    } else if (!vis.contains(curIdx())) {
+                        sel[tab] = vis[0]
+                    }
+                }
+                render()
+            }
+        })
+        searchEt.setOnFocusChangeListener { _, has ->
+            searching = has
+            applyFocusMode()
+        }
+        srow.addView(searchEt, lp(0, dp(48), 1f))
+        val conf = mkBtn("⚙ CONF", 0, 12f) { confDialog() }
+        srow.addView(conf, lp(WRAP, dp(48)).also { it.leftMargin = dp(6) })
+        encBtn = mkBtn("", 0, 12f) {
+            encOn = !encOn
+            prefs.edit().putBoolean("enc", encOn).apply()
+            render()
+            status(if (encOn) "ENC ON // DATA MASKED" else "ENC OFF // DATA VISIBLE", true)
+        }
+        srow.addView(encBtn, lp(WRAP, dp(48)).also { it.leftMargin = dp(6) })
+        root.addView(srow, gap(lp(MATCH, WRAP), 8))
+        writeOnlyViews.add(srow)
+
+        // 9. самый низ: ↩  ＋ ЗАМЕТКА  ↪
+        val brow = LinearLayout(this)
+        brow.orientation = LinearLayout.HORIZONTAL
+        undoBtn = mkBtn("↩", 0, 22f) { undo() }
+        redoBtn = mkBtn("↪", 0, 22f) { redo() }
         addBtn = Button(this)
         addBtn.isAllCaps = false
-        addBtn.textSize = 22f
+        addBtn.textSize = 18f
         addBtn.typeface = mono(true)
         addBtn.setTextColor(Color.parseColor("#1A1406"))
         addBtn.background = hazardSkin()
         addBtn.stateListAnimator = null
         addBtn.minHeight = 0
         addBtn.minimumHeight = 0
-        addBtn.setOnClickListener { onAdd() }
-        root.addView(addBtn, gap(lp(MATCH, dp(58)), 8))
-        hideViews.add(addBtn)
+        addBtn.minWidth = 0
+        addBtn.minimumWidth = 0
+        addBtn.setPadding(0, 0, 0, 0)
+        addBtn.setOnClickListener {
+            if (writing || searching) finishWriting() else onAdd()
+        }
+        brow.addView(undoBtn, lp(dp(54), dp(60)).also { it.rightMargin = dp(6) })
+        brow.addView(addBtn, lp(0, dp(60), 1f))
+        brow.addView(redoBtn, lp(dp(54), dp(60)).also { it.leftMargin = dp(6) })
+        root.addView(brow, gap(lp(MATCH, WRAP), 8))
 
         setContentView(root)
         render()
